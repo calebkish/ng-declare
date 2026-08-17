@@ -1,6 +1,7 @@
-import { computed, DestroyRef, signal, Signal } from '@angular/core';
+import { computed, DestroyRef, inject, signal, Signal, untracked } from '@angular/core';
 import {
   concatMap,
+  defer,
   exhaustMap,
   finalize,
   identity,
@@ -28,7 +29,6 @@ export interface RxAction<TResponse, TActionPayload = void> {
   signal: Signal<Loadable<TResponse>>;
   trigger: (payload: TActionPayload) => Observable<TResponse>;
   data: Signal<TResponse | undefined>;
-  /** Emits the response each time an action completes successfully. */
   success$: Observable<TResponse>;
 }
 
@@ -45,22 +45,33 @@ const isConfigObject = (
 ): msg is { failMessage: string | ((error: any) => string); failMessageDuration?: number } =>
   typeof msg === 'object' && 'failMessage' in msg;
 
+const destroyRefToObservable = (destroyRef: DestroyRef): Observable<void> =>
+  new Observable<void>((subscriber) =>
+    destroyRef.onDestroy(() => {
+      subscriber.next();
+      subscriber.complete();
+    }),
+  );
+
 export function rxAction<TResponse, TActionPayload = void>(
   f$: (payload: TActionPayload) => Observable<TResponse>,
   failMessage: FailMessageConfig,
   options?: { cleanup?: Observable<any> | DestroyRef; strategy?: FlattenStrategy },
 ): RxAction<TResponse, TActionPayload> {
-  const cleanup$ = !options?.cleanup
+  let cleanupSource: Observable<any> | DestroyRef | undefined = options?.cleanup;
+  if (!cleanupSource) {
+    try {
+      cleanupSource = inject(DestroyRef);
+    } catch {
+      cleanupSource = undefined;
+    }
+  }
+
+  const cleanup$ = !cleanupSource
     ? undefined
-    : isObservable(options.cleanup)
-      ? options.cleanup
-      : new Observable<void>((subscriber) => {
-          const destroyRef = options.cleanup as DestroyRef;
-          destroyRef.onDestroy(() => {
-            subscriber.next();
-            subscriber.complete();
-          });
-        });
+    : isObservable(cleanupSource)
+      ? cleanupSource
+      : destroyRefToObservable(cleanupSource as DestroyRef);
 
   const resolvedFailMessage = isConfigObject(failMessage) ? failMessage.failMessage : failMessage;
   const resolvedDuration = isConfigObject(failMessage) ? failMessage.failMessageDuration : undefined;
@@ -89,7 +100,7 @@ export function rxAction<TResponse, TActionPayload = void>(
   // `takeUntil(cleanup$)` can discard a queued inner before it is ever
   // subscribed, so its `finalize` never fires — see `trigger` below).
   const pending = new Set<ReplaySubject<TResponse>>();
-  cleanup$?.subscribe(() => {
+  cleanup$?.pipe(take(1)).subscribe(() => {
     [...pending].forEach((subject) => subject.complete());
     success$.complete();
   });
@@ -115,7 +126,7 @@ export function rxAction<TResponse, TActionPayload = void>(
 
   // The subscription both keeps result$ listening for incoming actions/patches
   // and synchronously reflects each emission into the signal.
-  result$.subscribe((value) => state.set(value));
+  result$.subscribe((value) => untracked(() => state.set(value)));
 
   return {
     $: result$,
@@ -137,7 +148,7 @@ export function rxAction<TResponse, TActionPayload = void>(
 
       const action$ = new Observable<TResponse>((subscriber) => {
         subscribed = true;
-        return f$(payload)
+        return defer(() => f$(payload))
           .pipe(
             take(1),
             tap({

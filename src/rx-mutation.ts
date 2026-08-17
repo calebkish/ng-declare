@@ -5,8 +5,8 @@ export interface RxMutationOptions<T> {
   mutation$: Observable<T>;
 }
 
-export interface RxMutationStore<T, TArgs extends any[]> {
-  success$: Subject<{ data: T }>;
+export interface RxMutationStore<T, TArgs extends unknown[]> {
+  success$: Observable<{ data: T }>;
   getMutation: (...args: TArgs) => RxMutation<T>;
 }
 
@@ -15,11 +15,11 @@ export interface RxMutation<T> {
   $: Observable<T>;
 }
 
-export function rxMutationStore<T, TArgs extends any[]>(
+export function rxMutationStore<T, TArgs extends unknown[]>(
   factory: (...args: TArgs) => Observable<T>,
 ): RxMutationStore<T, TArgs>;
 export function rxMutationStore<T>(): RxMutationStore<T, [RxMutationOptions<T>]>;
-export function rxMutationStore<T, TArgs extends any[]>(factory?: (...args: TArgs) => Observable<T>) {
+export function rxMutationStore<T, TArgs extends unknown[]>(factory?: (...args: TArgs) => Observable<T>) {
   const success$ = new Subject<{ data: T }>();
 
   return {
