@@ -1,38 +1,42 @@
-import { Observable, Subject, defer, map, of, throwError } from 'rxjs';
-import { vi } from 'vitest';
-import { rxResource } from './rx-resource';
+import { defer, of, throwError } from 'rxjs';
+import { rxMutationStore } from './rx-mutation';
 
-describe('rxResource', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
+describe('rxMutationStore', () => {
+  it('emits action results from the raw action stream', () => {
+    const actionStore = rxMutationStore(() => of('created'));
+    const action = actionStore.getMutation();
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('fetches the resource on first subscription', () => {
     const values: string[] = [];
 
-    rxResource({
-      $: of('hello'),
-    })
-      .$ // unwrapped data stream
-      .subscribe((value) => values.push(value));
+    action.$.subscribe((value) => values.push(value));
 
-    expect(values).toEqual(['hello']);
+    expect(values).toEqual(['created']);
   });
 
-  it('emits loadable states for the initial fetch', () => {
+  it('emits action success events when the action succeeds', () => {
+    const actionStore = rxMutationStore(() => of('created'));
+    const successValues: Array<{ data: string }> = [];
+
+    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
+
+    const action = actionStore.getMutation();
+
+    action.$.subscribe();
+
+    expect(successValues).toEqual([{ data: 'created' }]);
+  });
+
+  it('wraps action results in loadable state', () => {
+    const actionStore = rxMutationStore(() => of('created'));
+    const action = actionStore.getMutation();
+
     const values: Array<{
       loading: boolean;
       data?: string;
       error?: string;
     }> = [];
 
-    rxResource({
-      $: of('hello'),
-    }).loadable$.subscribe((value) => values.push(value));
+    action.loadable$.subscribe((value) => values.push(value));
 
     expect(values).toEqual([
       {
@@ -42,165 +46,74 @@ describe('rxResource', () => {
       },
       {
         loading: false,
-        data: 'hello',
+        data: 'created',
         error: undefined,
       },
     ]);
   });
 
-  it('does not subscribe to the fetch observable until the resource is subscribed', () => {
-    let fetchSubscribeCount = 0;
-
-    rxResource({
-      $: defer(() => {
-        fetchSubscribeCount += 1;
-        return of('hello');
-      }),
-    });
-
-    expect(fetchSubscribeCount).toBe(0);
-  });
-
-  it('shares a single resource stream across subscribers', () => {
-    let fetchSubscribeCount = 0;
-
-    const resource = rxResource({
-      $: defer(() => {
-        fetchSubscribeCount += 1;
-        return of('hello');
-      }),
-    });
-
-    const firstValues: string[] = [];
-    const secondValues: string[] = [];
-
-    resource.$.subscribe((value) => firstValues.push(value));
-    resource.$.subscribe((value) => secondValues.push(value));
-
-    expect(fetchSubscribeCount).toBe(1);
-    expect(firstValues).toEqual(['hello']);
-    expect(secondValues).toEqual(['hello']);
-  });
-
-  it('creates independent streams for separate resource calls', () => {
-    let fetchSubscribeCount = 0;
-
-    const createFetch$ = () =>
+  it('shares action execution between $ and loadable$', () => {
+    let actionSubscribeCount = 0;
+    const actionStore = rxMutationStore(() =>
       defer(() => {
-        fetchSubscribeCount += 1;
-        return of('hello');
-      });
-
-    rxResource({
-      $: createFetch$(),
-    }).$.subscribe();
-
-    rxResource({
-      $: createFetch$(),
-    }).$.subscribe();
-
-    expect(fetchSubscribeCount).toBe(2);
-  });
-
-  it('refetches when refetchOn emits', () => {
-    const refetch$ = new Subject<void>();
-    let fetchCount = 0;
-
-    const values: string[] = [];
-
-    rxResource({
-      $: defer(() => {
-        fetchCount += 1;
-        return of(`value-${fetchCount}`);
+        actionSubscribeCount += 1;
+        return of('created');
       }),
-      refetchOn: () => refetch$,
-    }).$.subscribe((value) => values.push(value));
+    );
 
-    expect(values).toEqual(['value-1']);
+    const action = actionStore.getMutation();
 
-    refetch$.next();
+    const rawValues: string[] = [];
+    const loadableValues: string[] = [];
+    const successValues: Array<{ data: string }> = [];
 
-    expect(values).toEqual(['value-1', 'value-2']);
-    expect(fetchCount).toBe(2);
+    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
+
+    action.$.subscribe((value: string) => rawValues.push(value));
+
+    action.loadable$.subscribe((loadable: { data?: string }) => {
+      if (loadable.data) {
+        loadableValues.push(loadable.data);
+      }
+    });
+
+    expect(actionSubscribeCount).toBe(1);
+    expect(rawValues).toEqual(['created']);
+    expect(loadableValues).toEqual(['created']);
+    expect(successValues).toEqual([{ data: 'created' }]);
   });
 
-  it('passes current data and loadable streams to refetchOn', () => {
-    const refetch$ = new Subject<void>();
-    const dataValues: string[] = [];
-    const loadableLoadingValues: boolean[] = [];
+  it('does not emit action success when the action fails', () => {
+    const actionStore = rxMutationStore(() => throwError(() => new Error('boom')));
+    const successValues: Array<{ data: string }> = [];
+    const errors: Error[] = [];
 
-    rxResource({
-      $: of('hello'),
-      refetchOn: (data$, loadable$) => {
-        data$.subscribe((data) => dataValues.push(data));
-        loadable$.subscribe((loadable) => loadableLoadingValues.push(loadable.loading));
+    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
 
-        return refetch$;
-      },
-    }).$.subscribe();
+    const action = actionStore.getMutation();
 
-    expect(dataValues).toEqual(['hello']);
-    expect(loadableLoadingValues).toEqual([true, false]);
+    action.$.subscribe({
+      error: (error: Error) => errors.push(error),
+    });
+
+    expect(successValues).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toBe('boom');
   });
 
-  it('patches current data when patchOn emits', () => {
-    const patch$ = new Subject<string>();
-    const values: string[] = [];
-
-    rxResource({
-      $: of('initial'),
-      patchOn: () => patch$,
-    }).$.subscribe((value) => values.push(value));
-
-    expect(values).toEqual(['initial']);
-
-    patch$.next('patched');
-
-    expect(values).toEqual(['initial', 'patched']);
-  });
-
-  it('patches using the latest data stream', () => {
-    const patchTrigger$ = new Subject<void>();
-    const values: string[][] = [];
-
-    rxResource({
-      $: of(['a', 'b', 'c']),
-      patchOn: (data$) =>
-        new Observable<string[]>((subscriber) => {
-          const dataSubscription = data$.subscribe((currentData) => {
-            const triggerSubscription = patchTrigger$.subscribe(() => {
-              subscriber.next(currentData.filter((item) => item !== 'b'));
-            });
-
-            return () => triggerSubscription.unsubscribe();
-          });
-
-          return () => dataSubscription.unsubscribe();
-        }),
-    }).$.subscribe((value) => values.push(value));
-
-    expect(values).toEqual([['a', 'b', 'c']]);
-
-    patchTrigger$.next();
-
-    expect(values).toEqual([
-      ['a', 'b', 'c'],
-      ['a', 'c'],
-    ]);
-  });
-
-  it('emits errors through loadable$ when fetch fails', () => {
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
+  it('emits error through loadable$ when the action fails', () => {
+    const actionStore = rxMutationStore(() => throwError(() => new Error('boom')));
     const values: Array<{
       loading: boolean;
       data?: string;
       error?: any;
     }> = [];
 
-    rxResource({
-      $: throwError(() => new Error('boom')),
-    }).loadable$.subscribe((value) => values.push(value));
+    const action = actionStore.getMutation();
+
+    action.loadable$.subscribe((value: { loading: boolean; data?: string; error?: any }) =>
+      values.push(value),
+    );
 
     expect(values).toEqual([
       {
@@ -214,134 +127,19 @@ describe('rxResource', () => {
         error: expect.objectContaining({ message: 'boom' }),
       },
     ]);
-
-    expect(consoleErrorSpy).toHaveBeenCalled();
-
-    consoleErrorSpy.mockRestore();
   });
 
-  it('throws from the unwrapped data stream when loadable has an error', () => {
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
-    const errors: Error[] = [];
-
-    rxResource({
-      $: throwError(() => new Error('boom')),
-    }).$.subscribe({
-      error: (error) => errors.push(error),
-    });
-
-    expect(errors).toHaveLength(1);
-    expect(errors[0]?.message).toBe('boom');
-
-    consoleErrorSpy.mockRestore();
-  });
-
-  it('replays the latest loadable value to later subscribers while shared', () => {
-    const resource = rxResource({
-      $: of('hello'),
-    });
-
-    const firstValues: string[] = [];
-    const secondValues: string[] = [];
-
-    resource.$.subscribe((value) => firstValues.push(value));
-    resource.$.subscribe((value) => secondValues.push(value));
-
-    expect(firstValues).toEqual(['hello']);
-    expect(secondValues).toEqual(['hello']);
-  });
-
-  it('keeps the shared resource alive for the reset grace period', () => {
-    let fetchSubscribeCount = 0;
-
-    const resource = rxResource({
-      $: defer(() => {
-        fetchSubscribeCount += 1;
-        return of('hello');
+  it('does not subscribe to mutation$ until subscribed', () => {
+    let subscribed = false;
+    const actionStore = rxMutationStore(() =>
+      defer(() => {
+        subscribed = true;
+        return of('created');
       }),
-    });
+    );
 
-    const firstSubscription = resource.$.subscribe();
-    firstSubscription.unsubscribe();
+    actionStore.getMutation();
 
-    vi.advanceTimersByTime(4000);
-
-    const secondSubscription = resource.$.subscribe();
-    secondSubscription.unsubscribe();
-
-    expect(fetchSubscribeCount).toBe(1);
-  });
-
-  it('resets the shared resource after the reset grace period', () => {
-    let fetchSubscribeCount = 0;
-
-    const resource = rxResource({
-      $: defer(() => {
-        fetchSubscribeCount += 1;
-        return of('hello');
-      }),
-    });
-
-    const firstSubscription = resource.$.subscribe();
-    firstSubscription.unsubscribe();
-
-    vi.advanceTimersByTime(5000);
-
-    const secondSubscription = resource.$.subscribe();
-    secondSubscription.unsubscribe();
-
-    expect(fetchSubscribeCount).toBe(2);
-  });
-
-  it('emits loading state during refetch', () => {
-    const refetch$ = new Subject<void>();
-    let fetchCount = 0;
-
-    const values: Array<{
-      loading: boolean;
-      data?: string;
-      error?: string;
-    }> = [];
-
-    rxResource({
-      $: defer(() => {
-        fetchCount += 1;
-        return of(`value-${fetchCount}`);
-      }),
-      refetchOn: () => refetch$,
-    }).loadable$.subscribe((value) => values.push(value));
-
-    expect(values).toEqual([
-      { loading: true, data: undefined, error: undefined },
-      { loading: false, data: 'value-1', error: undefined },
-    ]);
-
-    refetch$.next();
-
-    expect(values).toEqual([
-      { loading: true, data: undefined, error: undefined },
-      { loading: false, data: 'value-1', error: undefined },
-      { loading: true, data: 'value-1', error: undefined },
-      { loading: false, data: 'value-2', error: undefined },
-    ]);
-  });
-
-  it('passes current loadable$ to patchOn', () => {
-    const patchTrigger$ = new Subject<void>();
-    const loadableValues: Array<{ loading: boolean; data?: string }> = [];
-
-    rxResource({
-      $: of('initial'),
-      patchOn: (_data$, loadable$) => {
-        loadable$.subscribe((l) => loadableValues.push({ loading: l.loading, data: l.data }));
-        return patchTrigger$.pipe(map(() => 'patched'));
-      },
-    }).$.subscribe();
-
-    expect(loadableValues).toEqual([
-      { loading: true, data: undefined },
-      { loading: false, data: 'initial' },
-    ]);
+    expect(subscribed).toBe(false);
   });
 });
