@@ -19,7 +19,109 @@ The library uses `@angular/core` and `rxjs`. The examples import from `ng-declar
 
 ## Quick start
 
-This service reads a list of banners and changes it. A create loads the list again. A delete removes the banner locally, without a second request.
+This example reads a list of banners, creates a banner, and deletes a banner. The first version uses the Angular `rxResource`. The second version does the same work with this library. In both versions, `BannerApi` is a service that sends the HTTP requests with `HttpClient`.
+
+### Before: use Angular `rxResource`
+
+`rxResource` manages the loading state and the error state of the list. It is for reads only, so the service manages the state of each create and delete with signals:
+
+```ts
+// banner.service.ts (before)
+import { inject, Injectable, signal } from '@angular/core';
+import { rxResource } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
+import { BannerApi, CreateBannerRequest } from './banner-api';
+
+@Injectable({ providedIn: 'root' })
+export class BannerService {
+  private readonly api = inject(BannerApi);
+
+  readonly banners = rxResource({ stream: () => this.api.getAll$() });
+
+  readonly creating = signal(false);
+  readonly createError = signal<unknown>(undefined);
+  readonly deleting = signal(false);
+  readonly deleteError = signal<unknown>(undefined);
+
+  create(request: CreateBannerRequest): void {
+    this.creating.set(true);
+    this.createError.set(undefined);
+    this.api
+      .create$(request)
+      .pipe(finalize(() => this.creating.set(false)))
+      .subscribe({
+        next: () => this.banners.reload(),
+        error: (error) => this.createError.set(error),
+      });
+  }
+
+  delete(id: string): void {
+    this.deleting.set(true);
+    this.deleteError.set(undefined);
+    this.api
+      .delete$(id)
+      .pipe(finalize(() => this.deleting.set(false)))
+      .subscribe({
+        next: () => {
+          if (this.banners.hasValue()) {
+            this.banners.update((banners) => banners?.filter((banner) => banner.id !== id));
+          }
+        },
+        error: (error) => this.deleteError.set(error),
+      });
+  }
+}
+```
+
+The component reads the signals:
+
+```ts
+// banner-list.component.ts (before)
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { BannerService } from './banner.service';
+
+@Component({
+  selector: 'app-banner-list',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @if (service.banners.error()) {
+      <p>The banners did not load.</p>
+      <button type="button" (click)="service.banners.reload()">Try again</button>
+    }
+
+    @if (service.banners.hasValue()) {
+      @for (banner of service.banners.value(); track banner.id) {
+        <p>{{ banner.message }}</p>
+        <button type="button" [disabled]="service.deleting()" (click)="service.delete(banner.id)">
+          Delete
+        </button>
+      } @empty {
+        <p>There are no banners.</p>
+      }
+    } @else if (service.banners.isLoading()) {
+      <p>Loading...</p>
+    }
+  `,
+})
+export class BannerListComponent {
+  protected readonly service = inject(BannerService);
+}
+```
+
+For a simple read, `rxResource` is sufficient. When changes also affect the data, this version has these limits:
+
+- **Repeated code for changes:** Each type of change needs its own signals and callbacks.
+- **Incorrect state:** If two deletes run at the same time, `deleting` becomes `false` when the first one ends.
+- **Missed reloads:** `reload()` does nothing while a load is in progress. If a create succeeds at that time, the new banner can be missing from the list.
+- **Conflicts between a delete and a load:** During a reload, `update()` cancels the load, so the list does not get the new data. During the first load, there is no list to update, and the response can still contain the deleted banner.
+- **Loss of old data:** If a reload fails, the resource no longer has the old list to show.
+- **Data for the full session:** In a root service, the resource loads when the service is created, even if no component shows the banners. It keeps the data until the application is destroyed.
+
+You can correct each limit with more code, but you must do it again in each service.
+
+### After: declare the behavior
+
+A query declares how to read the data and what changes it. Create and delete become mutations, and actions start them from the UI:
 
 ```ts
 // banner.service.ts
@@ -98,6 +200,43 @@ export class BannerListComponent {
   protected readonly service = inject(BannerService);
 }
 ```
+
+The parts of the first version change as follows:
+
+| Before | After |
+| --- | --- |
+| `banners.value()`, `banners.isLoading()`, and `banners.error()` | `banners.loadable()` |
+| `creating` and `createError` | `createBanner.signal()` |
+| `deleting` and `deleteError` | `deleteBanner.signal()` |
+| `banners.reload()` after a create | `refetchOn`, which also replaces a load that is in progress |
+| `banners.update(...)` after a delete | `patch$`, which does not cancel a load and also corrects its response |
+| `banners.reload()` from the "Try again" button | `retry()`, which emits on `retry$` |
+
+Actions of the same type run one after the other, so the state stays correct. If a reload fails, `loadable()` contains the error and the old list. The query loads when the first component reads it, and releases the data 5 seconds after the last one closes.
+
+### Why a declarative style helps
+
+Imperative code changes a value from a different place, after the value is declared. Declarative code describes the full behavior of a value in its declaration.
+
+In the first version, `rxResource` declares how the banners load, but the declaration is not complete. `create()` calls `banners.reload()`, and `delete()` calls `banners.update()`. All code that can access `banners` can do the same. To know why the list changed, you must find all of these calls.
+
+In the second version, the declaration of `banners` contains the source, each reason to load again, and each local change. This has these advantages:
+
+- **You can understand a value in one place.** If the list is incorrect, start at its declaration, not at each event handler.
+- **Changes stay local.** Mutations do not know which queries use them. If banners can also be imported, add the new mutation to the query. The code that starts the import does not have to reload the list:
+
+  ```ts
+  refetchOn: () => merge(
+    this.retry$,
+    this.createMutation.success$,
+    this.importMutation.success$,
+  ),
+  ```
+
+- **The library can control the timing.** The query knows all of its inputs, so it can cancel an old load or apply a delete to a response that arrives later. With separate commands, each caller must handle these conditions.
+- **Derived values stay correct.** A value from `computed` or `rxLoadable` follows its source. A copy in a second signal must be updated each time the source changes.
+
+Some imperative code is always necessary, because a user event must start the work. Keep that code small: call `trigger()` or `retry()` in the event handler, and declare the results of the event in the queries that use it.
 
 ## The `Loadable` type
 
@@ -329,11 +468,12 @@ Set `cleanup` to a `DestroyRef` in these conditions:
 - You call `rxAction` outside an injection context, for example in a function that you give to `keyedMemo`. Without `cleanup`, Angular throws an error.
 - You want a different lifetime.
 
-Use `signal` to show state. Subscribe to `trigger` when one caller must react to its own result:
+Use `signal` to show state. Subscribe to `trigger` when one caller must react to its own result. In this example, `AlertService` is a service of your application that shows a short message, for example with the Angular Material `MatSnackBar`:
 
 ```ts
 // banner-form.component.ts
-import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
+import { AlertService } from './alert.service';
 import { BannerService } from './banner.service';
 
 @Component({
@@ -342,22 +482,18 @@ import { BannerService } from './banner.service';
   template: `
     <input #message />
     <button type="button" [disabled]="creation().loading" (click)="save(message.value)">Save</button>
-    @if (failed()) {
-      <p>The banner was not saved.</p>
-    }
   `,
 })
 export class BannerFormComponent {
   private readonly service = inject(BannerService);
+  private readonly alerts = inject(AlertService);
   readonly saved = output<void>();
   protected readonly creation = this.service.createBanner.signal;
-  protected readonly failed = signal(false);
 
   protected save(message: string): void {
-    this.failed.set(false);
     this.service.createBanner.trigger({ message, isActive: true }).subscribe({
       next: () => this.saved.emit(),
-      error: () => this.failed.set(true),
+      error: () => this.alerts.error('The banner was not saved.'),
     });
   }
 }
