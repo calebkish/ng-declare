@@ -19,38 +19,38 @@ The library uses `@angular/core` and `rxjs`. The examples import from `ng-declar
 
 ## Quick start
 
-This example reads a list of banners, creates a banner, and deletes a banner. The first version uses the Angular `rxResource`. The second version does the same work with this library. In both versions, `BannerApi` is a service that sends the HTTP requests with `HttpClient`.
+This example reads a list of todos, creates a todo, and deletes a todo. The first version uses the Angular `rxResource`. The second version does the same work with this library. In both versions, `TodoApi` is a service that sends the HTTP requests with `HttpClient`.
 
 ### Before: use Angular `rxResource`
 
 `rxResource` manages the loading state and the error state of the list. It is for reads only, so the service manages the state of each create and delete with signals:
 
 ```ts
-// banner.service.ts (before)
+// todo.service.ts (before)
 import { inject, Injectable, signal } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
-import { BannerApi, CreateBannerRequest } from './banner-api';
+import { TodoApi, CreateTodoRequest } from './todo-api';
 
 @Injectable({ providedIn: 'root' })
-export class BannerService {
-  private readonly api = inject(BannerApi);
+export class TodoService {
+  private readonly api = inject(TodoApi);
 
-  readonly banners = rxResource({ stream: () => this.api.getAll$() });
+  readonly todos = rxResource({ stream: () => this.api.getAll$() });
 
   readonly creating = signal(false);
   readonly createError = signal<unknown>(undefined);
   readonly deleting = signal(false);
   readonly deleteError = signal<unknown>(undefined);
 
-  create(request: CreateBannerRequest): void {
+  create(request: CreateTodoRequest): void {
     this.creating.set(true);
     this.createError.set(undefined);
     this.api
       .create$(request)
       .pipe(finalize(() => this.creating.set(false)))
       .subscribe({
-        next: () => this.banners.reload(),
+        next: () => this.todos.reload(),
         error: (error) => this.createError.set(error),
       });
   }
@@ -63,8 +63,8 @@ export class BannerService {
       .pipe(finalize(() => this.deleting.set(false)))
       .subscribe({
         next: () => {
-          if (this.banners.hasValue()) {
-            this.banners.update((banners) => banners?.filter((banner) => banner.id !== id));
+          if (this.todos.hasValue()) {
+            this.todos.update((todos) => todos?.filter((todo) => todo.id !== id));
           }
         },
         error: (error) => this.deleteError.set(error),
@@ -76,35 +76,35 @@ export class BannerService {
 The component reads the signals:
 
 ```ts
-// banner-list.component.ts (before)
+// todo-list.component.ts (before)
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { BannerService } from './banner.service';
+import { TodoService } from './todo.service';
 
 @Component({
-  selector: 'app-banner-list',
+  selector: 'app-todo-list',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (service.banners.error()) {
-      <p>The banners did not load.</p>
-      <button type="button" (click)="service.banners.reload()">Try again</button>
+    @if (service.todos.error()) {
+      <p>The todos did not load.</p>
+      <button type="button" (click)="service.todos.reload()">Try again</button>
     }
 
-    @if (service.banners.hasValue()) {
-      @for (banner of service.banners.value(); track banner.id) {
-        <p>{{ banner.message }}</p>
-        <button type="button" [disabled]="service.deleting()" (click)="service.delete(banner.id)">
+    @if (service.todos.hasValue()) {
+      @for (todo of service.todos.value(); track todo.id) {
+        <p>{{ todo.title }}</p>
+        <button type="button" [disabled]="service.deleting()" (click)="service.delete(todo.id)">
           Delete
         </button>
       } @empty {
-        <p>There are no banners.</p>
+        <p>There are no todos.</p>
       }
-    } @else if (service.banners.isLoading()) {
+    } @else if (service.todos.isLoading()) {
       <p>Loading...</p>
     }
   `,
 })
-export class BannerListComponent {
-  protected readonly service = inject(BannerService);
+export class TodoListComponent {
+  protected readonly service = inject(TodoService);
 }
 ```
 
@@ -112,10 +112,10 @@ For a simple read, `rxResource` is sufficient. When changes also affect the data
 
 - **Repeated code for changes:** Each type of change needs its own signals and callbacks.
 - **Incorrect state:** If two deletes run at the same time, `deleting` becomes `false` when the first one ends.
-- **Missed reloads:** `reload()` does nothing while a load is in progress. If a create succeeds at that time, the new banner can be missing from the list.
-- **Conflicts between a delete and a load:** During a reload, `update()` cancels the load, so the list does not get the new data. During the first load, there is no list to update, and the response can still contain the deleted banner.
+- **Missed reloads:** `reload()` does nothing while a load is in progress. If a create succeeds at that time, the new todo can be missing from the list.
+- **Conflicts between a delete and a load:** During a reload, `update()` cancels the load, so the list does not get the new data. During the first load, there is no list to update, and the response can still contain the deleted todo.
 - **Loss of old data:** If a reload fails, the resource no longer has the old list to show.
-- **Data for the full session:** In a root service, the resource loads when the service is created, even if no component shows the banners. It keeps the data until the application is destroyed.
+- **Data for the full session:** In a root service, the resource loads when the service is created, even if no component shows the todos. It keeps the data until the application is destroyed.
 
 You can correct each limit with more code, but you must do it again in each service.
 
@@ -124,34 +124,34 @@ You can correct each limit with more code, but you must do it again in each serv
 A query declares how to read the data and what changes it. Create and delete become mutations, and actions start them from the UI:
 
 ```ts
-// banner.service.ts
+// todo.service.ts
 import { inject, Injectable } from '@angular/core';
 import { rxAction, rxMutationStore, rxQuery } from 'ng-declare';
 import { map, merge, Subject } from 'rxjs';
-import { Banner, BannerApi, CreateBannerRequest } from './banner-api';
+import { Todo, TodoApi, CreateTodoRequest } from './todo-api';
 
 @Injectable({ providedIn: 'root' })
-export class BannerService {
-  private readonly api = inject(BannerApi);
+export class TodoService {
+  private readonly api = inject(TodoApi);
   private readonly retry$ = new Subject<void>();
 
-  private readonly createMutation = rxMutationStore((request: CreateBannerRequest) =>
+  private readonly createMutation = rxMutationStore((request: CreateTodoRequest) =>
     this.api.create$(request),
   );
   private readonly deleteMutation = rxMutationStore((id: string) => this.api.delete$(id));
 
-  readonly banners = rxQuery({
+  readonly todos = rxQuery({
     $: this.api.getAll$(),
     refetchOn: () => merge(this.retry$, this.createMutation.success$),
     patch$: this.deleteMutation.success$.pipe(
-      map(({ args: [id] }) => (banners: Banner[]) => banners.filter((banner) => banner.id !== id)),
+      map(({ args: [id] }) => (todos: Todo[]) => todos.filter((todo) => todo.id !== id)),
     ),
   });
 
-  readonly createBanner = rxAction(
-    (request: CreateBannerRequest) => this.createMutation.getMutation(request).$,
+  readonly createTodo = rxAction(
+    (request: CreateTodoRequest) => this.createMutation.getMutation(request).$,
   );
-  readonly deleteBanner = rxAction((id: string) => this.deleteMutation.getMutation(id).$);
+  readonly deleteTodo = rxAction((id: string) => this.deleteMutation.getMutation(id).$);
 
   retry(): void {
     this.retry$.next();
@@ -162,42 +162,42 @@ export class BannerService {
 The component reads the signals. It has no subscriptions to manage.
 
 ```ts
-// banner-list.component.ts
+// todo-list.component.ts
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
-import { BannerService } from './banner.service';
+import { TodoService } from './todo.service';
 
 @Component({
-  selector: 'app-banner-list',
+  selector: 'app-todo-list',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @let banners = service.banners.loadable();
-    @let deletion = service.deleteBanner.signal();
+    @let todos = service.todos.loadable();
+    @let deletion = service.deleteTodo.signal();
 
-    @if (banners.error) {
-      <p>The banners did not load.</p>
+    @if (todos.error) {
+      <p>The todos did not load.</p>
       <button type="button" (click)="service.retry()">Try again</button>
     }
 
-    @if (banners.data; as list) {
-      @for (banner of list; track banner.id) {
-        <p>{{ banner.message }}</p>
+    @if (todos.data; as list) {
+      @for (todo of list; track todo.id) {
+        <p>{{ todo.title }}</p>
         <button
           type="button"
           [disabled]="deletion.loading"
-          (click)="service.deleteBanner.trigger(banner.id)"
+          (click)="service.deleteTodo.trigger(todo.id)"
         >
           Delete
         </button>
       } @empty {
-        <p>There are no banners.</p>
+        <p>There are no todos.</p>
       }
-    } @else if (banners.loading) {
+    } @else if (todos.loading) {
       <p>Loading...</p>
     }
   `,
 })
-export class BannerListComponent {
-  protected readonly service = inject(BannerService);
+export class TodoListComponent {
+  protected readonly service = inject(TodoService);
 }
 ```
 
@@ -205,12 +205,12 @@ The parts of the first version change as follows:
 
 | Before | After |
 | --- | --- |
-| `banners.value()`, `banners.isLoading()`, and `banners.error()` | `banners.loadable()` |
-| `creating` and `createError` | `createBanner.signal()` |
-| `deleting` and `deleteError` | `deleteBanner.signal()` |
-| `banners.reload()` after a create | `refetchOn`, which also replaces a load that is in progress |
-| `banners.update(...)` after a delete | `patch$`, which does not cancel a load and also corrects its response |
-| `banners.reload()` from the "Try again" button | `retry()`, which emits on `retry$` |
+| `todos.value()`, `todos.isLoading()`, and `todos.error()` | `todos.loadable()` |
+| `creating` and `createError` | `createTodo.signal()` |
+| `deleting` and `deleteError` | `deleteTodo.signal()` |
+| `todos.reload()` after a create | `refetchOn`, which also replaces a load that is in progress |
+| `todos.update(...)` after a delete | `patch$`, which does not cancel a load and also corrects its response |
+| `todos.reload()` from the "Try again" button | `retry()`, which emits on `retry$` |
 
 Actions of the same type run one after the other, so the state stays correct. If a reload fails, `loadable()` contains the error and the old list. The query loads when the first component reads it, and releases the data 5 seconds after the last one closes.
 
@@ -218,12 +218,12 @@ Actions of the same type run one after the other, so the state stays correct. If
 
 Imperative code changes a value from a different place, after the value is declared. Declarative code describes the full behavior of a value in its declaration.
 
-In the first version, `rxResource` declares how the banners load, but the declaration is not complete. `create()` calls `banners.reload()`, and `delete()` calls `banners.update()`. All code that can access `banners` can do the same. To know why the list changed, you must find all of these calls.
+In the first version, `rxResource` declares how the todos load, but the declaration is not complete. `create()` calls `todos.reload()`, and `delete()` calls `todos.update()`. All code that can access `todos` can do the same. To know why the list changed, you must find all of these calls.
 
-In the second version, the declaration of `banners` contains the source, each reason to load again, and each local change. This has these advantages:
+In the second version, the declaration of `todos` contains the source, each reason to load again, and each local change. This has these advantages:
 
 - **You can understand a value in one place.** If the list is incorrect, start at its declaration, not at each event handler.
-- **Changes stay local.** Mutations do not know which queries use them. If banners can also be imported, add the new mutation to the query. The code that starts the import does not have to reload the list:
+- **Changes stay local.** Mutations do not know which queries use them. If todos can also be imported, add the new mutation to the query. The code that starts the import does not have to reload the list:
 
   ```ts
   refetchOn: () => merge(
@@ -285,23 +285,6 @@ Use `loadable` in templates. Use `s` when you need only the data.
 - **A read in an event handler does not start a query.** If nothing else uses the query, the signal gives its initial value.
 - All users share one load.
 - The query keeps its data for 5 seconds after the last user leaves. After that, the next user starts a new load.
-
-To keep data for the full session, add `shareReplay(1)` to the source. Do this only for data that does not change, because `refetchOn` then gets the saved value. `shareReplay` does not save an error, so a refetch after a failure sends a new request.
-
-```ts
-// category.service.ts
-import { inject, Injectable } from '@angular/core';
-import { rxQuery } from 'ng-declare';
-import { shareReplay } from 'rxjs';
-import { CategoryApi } from './category-api';
-
-@Injectable({ providedIn: 'root' })
-export class CategoryService {
-  readonly categories = rxQuery({
-    $: inject(CategoryApi).getAll$().pipe(shareReplay(1)),
-  });
-}
-```
 
 ### Load again: `refetchOn`
 
@@ -471,29 +454,29 @@ Set `cleanup` to a `DestroyRef` in these conditions:
 Use `signal` to show state. Subscribe to `trigger` when one caller must react to its own result. In this example, `AlertService` is a service of your application that shows a short message, for example with the Angular Material `MatSnackBar`:
 
 ```ts
-// banner-form.component.ts
+// todo-form.component.ts
 import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
 import { AlertService } from './alert.service';
-import { BannerService } from './banner.service';
+import { TodoService } from './todo.service';
 
 @Component({
-  selector: 'app-banner-form',
+  selector: 'app-todo-form',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <input #message />
-    <button type="button" [disabled]="creation().loading" (click)="save(message.value)">Save</button>
+    <input #title />
+    <button type="button" [disabled]="creation().loading" (click)="save(title.value)">Save</button>
   `,
 })
-export class BannerFormComponent {
-  private readonly service = inject(BannerService);
+export class TodoFormComponent {
+  private readonly service = inject(TodoService);
   private readonly alerts = inject(AlertService);
   readonly saved = output<void>();
-  protected readonly creation = this.service.createBanner.signal;
+  protected readonly creation = this.service.createTodo.signal;
 
-  protected save(message: string): void {
-    this.service.createBanner.trigger({ message, isActive: true }).subscribe({
+  protected save(title: string): void {
+    this.service.createTodo.trigger({ title, isDone: false }).subscribe({
       next: () => this.saved.emit(),
-      error: () => this.alerts.error('The banner was not saved.'),
+      error: () => this.alerts.error('The todo was not saved.'),
     });
   }
 }
@@ -506,17 +489,17 @@ If you subscribe, include an `error` function. Without it, RxJS reports the fail
 `rxLoadable` converts an `Observable<Loadable<T>>` to the same four forms that `rxQuery` returns. Use it with `mapLoadableData` to derive a value from a query and keep its loading and error states:
 
 ```ts
-// active-banner.service.ts
+// next-todo.service.ts
 import { inject, Injectable } from '@angular/core';
 import { mapLoadableData, rxLoadable } from 'ng-declare';
-import { BannerService } from './banner.service';
+import { TodoService } from './todo.service';
 
 @Injectable({ providedIn: 'root' })
-export class ActiveBannerService {
-  readonly activeBanner = rxLoadable(
-    inject(BannerService).banners.loadable$.pipe(
+export class NextTodoService {
+  readonly nextTodo = rxLoadable(
+    inject(TodoService).todos.loadable$.pipe(
       // Use null for "no value". undefined means "not loaded".
-      mapLoadableData((banners) => banners.find((banner) => banner.isActive) ?? null),
+      mapLoadableData((todos) => todos.find((todo) => !todo.isDone) ?? null),
     ),
   );
 }
@@ -562,18 +545,18 @@ Use `combineLoadables` in a `computed` when a view needs more than one query:
 // library.service.ts
 import { computed, inject, Injectable } from '@angular/core';
 import { combineLoadables } from 'ng-declare';
-import { BannerService } from './banner.service';
+import { TodoService } from './todo.service';
 import { CategoryService } from './category.service';
 
 @Injectable({ providedIn: 'root' })
 export class LibraryService {
-  private readonly banners = inject(BannerService);
+  private readonly todos = inject(TodoService);
   private readonly categories = inject(CategoryService);
 
-  // data: { banners: Banner[]; categories: Category[] } | undefined
+  // data: { todos: Todo[]; categories: Category[] } | undefined
   readonly page = computed(() =>
     combineLoadables({
-      banners: this.banners.banners.loadable(),
+      todos: this.todos.todos.loadable(),
       categories: this.categories.categories.loadable(),
     }),
   );
@@ -581,8 +564,8 @@ export class LibraryService {
   readonly isSaving = computed(
     () =>
       combineLoadables({
-        creation: this.banners.createBanner.signal(),
-        deletion: this.banners.deleteBanner.signal(),
+        creation: this.todos.createTodo.signal(),
+        deletion: this.todos.deleteTodo.signal(),
       }).loading,
   );
 }
