@@ -4,7 +4,7 @@ export function loadable<T, E = any>(
   mapError?: (error: any) => E,
 ): UnaryFunction<Observable<T>, Observable<Loadable<T>>> {
   return pipe(
-    map((response) => ({ data: response, loading: false })),
+    map((response) => ({ data: response, loading: false, error: undefined })),
     catchError((error) =>
       of({
         error: mapError ? mapError(error) : error,
@@ -25,17 +25,19 @@ export interface Loadable<T> {
 export function mapLoadableData<T, U>(
   mapper: (incoming: T) => U
 ): UnaryFunction<Observable<Loadable<T>>, Observable<Loadable<U>>> {
-  const memo = singleArgMemo();
+  // Only the last input is kept, so older responses can be garbage collected.
+  let last: { input: T; output: U } | undefined;
   return pipe(
     map((incoming) => {
       if (incoming.data === undefined) {
         return incoming as unknown as Loadable<U>;
       }
-      // Don't re-map data if it hasn't changed
-      const data = memo(mapper)(incoming.data);
+      if (!last || !Object.is(last.input, incoming.data)) {
+        last = { input: incoming.data, output: mapper(incoming.data) };
+      }
       return {
         ...incoming,
-        data,
+        data: last.output,
       };
     }),
   );
@@ -45,36 +47,26 @@ export function mapLoadableDataFn<T, U>(
   incoming: Loadable<T>,
   mapper: (incoming: T) => U
 ): Loadable<U> {
-  const memo = singleArgMemo();
   if (incoming.data === undefined) {
     return incoming as unknown as Loadable<U>;
   }
-  // Don't re-map data if it hasn't changed
-  const data = memo(mapper)(incoming.data);
   return {
     ...incoming,
-    data,
+    data: mapper(incoming.data),
   };
 }
 
-function singleArgMemo() {
-  const cache = new Map<any, any>();
-  return <T, U>(fn: (arg: T) => U) => (arg: T): U => {
-    if (cache.has(arg)) {
-      return cache.get(arg);
-    }
-    const result = fn(arg);
-    cache.set(arg, result);
-    return result;
-  };
-}
-
-export function deLoadable<T>(loadable$: Observable<Loadable<T>>): Observable<T> {
+export function deLoadable$<T>(loadable$: Observable<Loadable<T>>): Observable<T> {
   return loadable$.pipe(
     filter((loadable) => !loadable.loading),
     map((loadable) => {
-      if (loadable.error) {
-        throw loadable.error instanceof Error ? loadable.error : new Error(loadable.error);
+      if (loadable.error !== undefined) {
+        if (loadable.error instanceof Error) {
+          throw loadable.error;
+        }
+        const err = loadable.error;
+        const message = typeof err === 'string' ? err : (err?.message ?? JSON.stringify(err));
+        throw new Error(message, { cause: err });
       }
 
       return loadable.data;
@@ -109,7 +101,8 @@ function isLoadable(value: unknown): value is Loadable<unknown> {
  * loadable's `data` (and `error`) is an object keyed by the same keys as the
  * input, where each value is the corresponding loadable's data (or error).
  * `loading` is true while any input is loading, and `error` is undefined unless
- * at least one input has errored.
+ * at least one input has errored. `data` is undefined until every input has
+ * data, so its type can promise a value at every key.
  */
 export function combineLoadables<T extends Record<string, Loadable<any>>>(
   loadables: T,
@@ -119,10 +112,12 @@ export function combineLoadables<T extends Record<string, Loadable<any>>>(
   const errors = {} as { [K in keyof T]: any };
   let loading = false;
   let hasError = false;
+  let hasAllData = true;
 
   for (const key of keys) {
     const loadable = loadables[key]!;
     if (loadable.loading) loading = true;
+    if (loadable.data === undefined) hasAllData = false;
     data[key] = loadable.data;
     if (loadable.error !== undefined) {
       errors[key] = loadable.error;
@@ -132,7 +127,7 @@ export function combineLoadables<T extends Record<string, Loadable<any>>>(
 
   return {
     loading,
-    data,
+    data: hasAllData ? data : undefined,
     error: hasError ? errors : undefined,
   };
 }
@@ -143,16 +138,22 @@ export function combineLoadables<T extends Record<string, Loadable<any>>>(
  * into Loadables. The combined loadable's `data` (and `error`) is an object
  * keyed by the same keys as the input, where each value is the corresponding
  * source's data (or error). `loading` is true while any source is loading, and
- * `error` is undefined unless at least one source has errored.
+ * `error` is undefined unless at least one source has errored. `data` is
+ * undefined until every source has data.
  */
 export function combineLoadables$<T extends Record<string, Observable<any>>>(
   sources: T,
 ): Observable<Loadable<{ [K in keyof T]: UnwrapLoadableSource<T[K]> }>> {
   const keys = Object.keys(sources) as (keyof T)[];
+  if (keys.length === 0) {
+    // combineLatest([]) completes without emitting.
+    return of(combineLoadables({}) as Loadable<{ [K in keyof T]: UnwrapLoadableSource<T[K]> }>);
+  }
 
   const streams = keys.map((key) =>
     sources[key]!.pipe(
-      map((value) => (isLoadable(value) ? value : toDataLoadable(value))),
+      // A Loadable without `error` has recovered, so clear the error that scan would carry forward.
+      map((value) => (isLoadable(value) ? { error: undefined, ...value } : toDataLoadable(value))),
       catchError((error) => of({ loading: false, error } as Loadable<unknown>)),
       startWith({ loading: true } as Loadable<unknown>),
       scan((acc, obj) => ({ ...acc, ...obj })),

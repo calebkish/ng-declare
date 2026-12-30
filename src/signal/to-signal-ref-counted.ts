@@ -94,15 +94,15 @@ export interface ToSignalRefCountedOptions<T> {
 export function toSignalRefCounted<T>(source: Observable<T>): Signal<T | undefined>;
 export function toSignalRefCounted<T>(
   source: Observable<T>,
-  options: ToSignalRefCountedOptions<undefined> & { initialValue?: undefined },
+  options: ToSignalRefCountedOptions<T | undefined> & { initialValue?: undefined },
 ): Signal<T | undefined>;
 export function toSignalRefCounted<T>(
   source: Observable<T>,
-  options: ToSignalRefCountedOptions<null> & { initialValue: null },
+  options: ToSignalRefCountedOptions<T | null> & { initialValue: null },
 ): Signal<T | null>;
 export function toSignalRefCounted<T, const U extends T>(
   source: Observable<T>,
-  options: ToSignalRefCountedOptions<U> & { initialValue: U },
+  options: ToSignalRefCountedOptions<T | U> & { initialValue: U },
 ): Signal<T | U>;
 export function toSignalRefCounted<T>(
   source: Observable<T>,

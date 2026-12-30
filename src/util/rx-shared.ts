@@ -1,8 +1,8 @@
 import { Signal } from '@angular/core';
-import { Observable, ReplaySubject, share } from 'rxjs';
-import { toSignalRefCounted, ToSignalRefCountedOptions } from '../../../lib';
-import { deLoadable, Loadable } from '../../util/loadable';
-import { RxLoadable } from './rx-resource';
+import { filter, map, Observable, ReplaySubject, share } from 'rxjs';
+import { toSignalRefCounted, ToSignalRefCountedOptions } from '../signal';
+import { deLoadable$, Loadable } from './loadable';
+import { RxLoadable } from './rx-query';
 
 export function rxLoadable<T>(source: Observable<Loadable<T>>): RxLoadable<T> {
   const loadable$: Observable<Loadable<T>> = source.pipe(
@@ -13,9 +13,16 @@ export function rxLoadable<T>(source: Observable<Loadable<T>>): RxLoadable<T> {
       resetOnError: false,
     }),
   );
-  const data$ = deLoadable(loadable$);
+  const data$ = deLoadable$(loadable$);
   const loadable = toSignalRefCounted(loadable$, { initialValue: { loading: true } });
-  const s = toSignalRefCounted(data$);
+  // Built from loadable$, not data$: data$ throws on an error state, which would
+  // end the subscription and stop `s` from getting the data of a later refetch.
+  const s = toSignalRefCounted(
+    loadable$.pipe(
+      filter((l) => !l.loading && l.error === undefined),
+      map((l) => l.data as T),
+    ),
+  );
   return {
     loadable$,
     $: data$,

@@ -10,9 +10,13 @@ import {
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { catchError, merge, NEVER, Observable, of, share, Subject, tap } from 'rxjs';
-import { expectTypeOf } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { alwaysActiveProbe } from './probe-strategy';
 import { toSignalRefCounted } from './to-signal-ref-counted';
+
+// Fails to compile when A and B are not the same type
+type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+function expectType<T extends true>(): void {}
 
 /**
  * Deterministic control over the two async seams so tests never depend on real
@@ -44,7 +48,6 @@ function instrumentedSource() {
   const state = {
     subscribes: 0,
     unsubscribes: 0,
-    // eslint-disable-next-line @typescript-eslint/no-empty-function
     emit: (_v: number) => {},
   };
   const source = new Observable<number>((subscriber) => {
@@ -52,7 +55,6 @@ function instrumentedSource() {
     state.emit = (v) => subscriber.next(v);
     return () => {
       state.unsubscribes++;
-      // eslint-disable-next-line @typescript-eslint/no-empty-function
       state.emit = () => {};
     };
   });
@@ -81,14 +83,29 @@ describe('toSignalRefCounted', () => {
 
   it('widens the return type based on initialValue', () => {
     TestBed.runInInjectionContext(() => {
-      expectTypeOf(toSignalRefCounted(of(1))).toEqualTypeOf<Signal<number | undefined>>();
-      expectTypeOf(toSignalRefCounted(of(1), { keepAlive: 1 })).toEqualTypeOf<
-        Signal<number | undefined>
-      >();
-      expectTypeOf(toSignalRefCounted(of(1), { initialValue: null })).toEqualTypeOf<
-        Signal<number | null>
-      >();
-      expectTypeOf(toSignalRefCounted(of(1), { initialValue: 0 })).toEqualTypeOf<Signal<number>>();
+      const noInitialValue = toSignalRefCounted(of(1));
+      const keepAlive = toSignalRefCounted(of(1), { keepAlive: 1 });
+      const nullInitialValue = toSignalRefCounted(of(1), { initialValue: null });
+      const numberInitialValue = toSignalRefCounted(of(1), { initialValue: 0 });
+
+      expectType<Equals<typeof noInitialValue, Signal<number | undefined>>>();
+      expectType<Equals<typeof keepAlive, Signal<number | undefined>>>();
+      expectType<Equals<typeof nullInitialValue, Signal<number | null>>>();
+      expectType<Equals<typeof numberInitialValue, Signal<number>>>();
+      expect(numberInitialValue()).toBe(0);
+    });
+  });
+
+  it('types equal for source values as well as initialValue', () => {
+    TestBed.runInInjectionContext(() => {
+      const source = of({ id: 1 });
+      const noInitialValue = toSignalRefCounted(source, { equal: (a, b) => a?.id === b?.id });
+      const nullInitialValue = toSignalRefCounted(source, { initialValue: null, equal: (a, b) => a?.id === b?.id });
+      toSignalRefCounted(source, { initialValue: { id: 0 }, equal: (a, b) => a.id === b.id });
+
+      expectType<Equals<typeof noInitialValue, Signal<{ id: number } | undefined>>>();
+      expectType<Equals<typeof nullInitialValue, Signal<{ id: number } | null>>>();
+      expect(noInitialValue()).toBeUndefined();
     });
   });
 
@@ -176,6 +193,57 @@ describe('toSignalRefCounted', () => {
     expect(state.unsubscribes).toBe(1);
   });
 
+  it('resets the signal to initialValue when the source is unsubscribed (keepAlive omitted)', () => {
+    const { source, state } = instrumentedSource();
+    const s = makeSchedulers();
+
+    const sig = TestBed.runInInjectionContext(() =>
+      toSignalRefCounted(source, {
+        initialValue: 0,
+        activationScheduler: s.activationScheduler,
+        graceScheduler: s.graceScheduler,
+      }),
+    );
+
+    const ref = watchWithEffect(sig);
+    s.flushActivation();
+    state.emit(42);
+    appRef.tick();
+    expect(sig()).toBe(42);
+
+    ref.destroy();
+    expect(sig()).toBe(42); // teardown is deferred, so the value is retained until then
+    s.flushActivation(); // deferred teardown -> unsubscribe -> reset
+    expect(state.unsubscribes).toBe(1);
+    expect(sig()).toBe(0); // back to initialValue
+  });
+
+  it('resets the signal to initialValue only after the grace window when keepAlive is provided', () => {
+    const { source, state } = instrumentedSource();
+    const s = makeSchedulers();
+
+    const sig = TestBed.runInInjectionContext(() =>
+      toSignalRefCounted(source, {
+        initialValue: 0,
+        keepAlive: 2000,
+        activationScheduler: s.activationScheduler,
+        graceScheduler: s.graceScheduler,
+      }),
+    );
+
+    const ref = watchWithEffect(sig);
+    s.flushActivation();
+    state.emit(42);
+    appRef.tick();
+    expect(sig()).toBe(42);
+
+    ref.destroy();
+    expect(sig()).toBe(42); // still within the grace window: value (and subscription) retained
+    s.flushGrace(); // grace window elapses -> unsubscribe -> reset
+    expect(state.unsubscribes).toBe(1);
+    expect(sig()).toBe(0); // back to initialValue
+  });
+
   it('re-subscribes with a fresh subscription after re-watching', () => {
     const { source, state } = instrumentedSource();
     const s = makeSchedulers();
@@ -250,7 +318,7 @@ describe('toSignalRefCounted', () => {
     // No injection context, no injector, and a probe that can't self-tear-down.
     expect(() =>
       toSignalRefCounted(source, { initialValue: 0, probe: alwaysActiveProbe }),
-    ).toThrow(/injector or injection context/i);
+    ).toThrowError(/injector or injection context/i);
   });
 
   it('does not subscribe for a passive one-off read', () => {
@@ -293,7 +361,6 @@ describe('toSignalRefCounted', () => {
     const shared = new Observable<number>((subscriber) => {
       const runId = ++factoryRuns;
       subscriber.next(runId);
-      // eslint-disable-next-line @typescript-eslint/no-empty-function
       return () => {};
     }).pipe(share({ resetOnRefCountZero: true }));
 
@@ -391,7 +458,6 @@ describe('toSignalRefCounted', () => {
     const resetRuns = signal(0);
     const shared = new Observable<number>((subscriber) => {
       subscriber.next(1);
-      // eslint-disable-next-line @typescript-eslint/no-empty-function
       return () => {};
     }).pipe(
       share({
@@ -403,7 +469,7 @@ describe('toSignalRefCounted', () => {
     );
 
     @Component({
-      template: `@if (show()) {<span>{{ sig() }}</span>}`,
+      template: '@if (show()) {<span>{{ sig() }}</span>}',
       changeDetection: ChangeDetectionStrategy.OnPush,
     })
     class Host {

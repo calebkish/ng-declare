@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "@angular/core": "^22.3.4",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@angular/common": "^22.3.4",
+    "@angular/compiler": "^22.3.4",
+    "@angular/platform-browser": "^22.3.4",
+    "@hirez_io/observer-spy": "^2.2.0",
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  }
+}

@@ -1,4 +1,5 @@
 import { defer, of, throwError } from 'rxjs';
+import { describe, expect, it } from 'vitest';
 import { rxMutationStore } from './rx-mutation';
 
 describe('rxMutationStore', () => {
@@ -10,20 +11,33 @@ describe('rxMutationStore', () => {
 
     action.$.subscribe((value) => values.push(value));
 
-    expect(values).toEqual(['created']);
+    expect(values).toStrictEqual(['created']);
   });
 
   it('emits action success events when the action succeeds', () => {
     const actionStore = rxMutationStore(() => of('created'));
-    const successValues: Array<{ data: string }> = [];
+    const successValues: Array<{ data: string; args: unknown[] }> = [];
 
-    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
+    actionStore.success$.subscribe((value) => successValues.push(value));
 
     const action = actionStore.getMutation();
 
     action.$.subscribe();
 
-    expect(successValues).toEqual([{ data: 'created' }]);
+    expect(successValues).toStrictEqual([{ data: 'created', args: [] }]);
+  });
+
+  it('exposes the getMutation args on success events', () => {
+    const actionStore = rxMutationStore((_id: string, _count: number) => of('created'));
+    const successValues: Array<{ data: string; args: [string, number] }> = [];
+
+    actionStore.success$.subscribe((value) => successValues.push(value));
+
+    const action = actionStore.getMutation('abc', 7);
+
+    action.$.subscribe();
+
+    expect(successValues).toStrictEqual([{ data: 'created', args: ['abc', 7] }]);
   });
 
   it('wraps action results in loadable state', () => {
@@ -38,11 +52,9 @@ describe('rxMutationStore', () => {
 
     action.loadable$.subscribe((value) => values.push(value));
 
-    expect(values).toEqual([
+    expect(values).toStrictEqual([
       {
         loading: true,
-        data: undefined,
-        error: undefined,
       },
       {
         loading: false,
@@ -65,9 +77,9 @@ describe('rxMutationStore', () => {
 
     const rawValues: string[] = [];
     const loadableValues: string[] = [];
-    const successValues: Array<{ data: string }> = [];
+    const successValues: Array<{ data: string; args: unknown[] }> = [];
 
-    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
+    actionStore.success$.subscribe((value) => successValues.push(value));
 
     action.$.subscribe((value: string) => rawValues.push(value));
 
@@ -78,17 +90,17 @@ describe('rxMutationStore', () => {
     });
 
     expect(actionSubscribeCount).toBe(1);
-    expect(rawValues).toEqual(['created']);
-    expect(loadableValues).toEqual(['created']);
-    expect(successValues).toEqual([{ data: 'created' }]);
+    expect(rawValues).toStrictEqual(['created']);
+    expect(loadableValues).toStrictEqual(['created']);
+    expect(successValues).toStrictEqual([{ data: 'created', args: [] }]);
   });
 
   it('does not emit action success when the action fails', () => {
     const actionStore = rxMutationStore(() => throwError(() => new Error('boom')));
-    const successValues: Array<{ data: string }> = [];
+    const successValues: Array<{ data: string; args: unknown[] }> = [];
     const errors: Error[] = [];
 
-    actionStore.success$.subscribe((value: { data: string }) => successValues.push(value));
+    actionStore.success$.subscribe((value) => successValues.push(value));
 
     const action = actionStore.getMutation();
 
@@ -96,7 +108,7 @@ describe('rxMutationStore', () => {
       error: (error: Error) => errors.push(error),
     });
 
-    expect(successValues).toEqual([]);
+    expect(successValues).toStrictEqual([]);
     expect(errors).toHaveLength(1);
     expect(errors[0]?.message).toBe('boom');
   });
@@ -115,15 +127,12 @@ describe('rxMutationStore', () => {
       values.push(value),
     );
 
-    expect(values).toEqual([
+    expect(values).toStrictEqual([
       {
         loading: true,
-        data: undefined,
-        error: undefined,
       },
       {
         loading: false,
-        data: undefined,
         error: expect.objectContaining({ message: 'boom' }),
       },
     ]);

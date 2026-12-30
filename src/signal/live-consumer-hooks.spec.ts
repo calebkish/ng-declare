@@ -1,4 +1,5 @@
 import { createSignal, createWatch, SIGNAL, type Watch } from '@angular/core/primitives/signals';
+import { describe, expect, it, vi } from 'vitest';
 import { installLiveConsumerHooks } from './live-consumer-hooks';
 
 /**

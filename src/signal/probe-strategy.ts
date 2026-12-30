@@ -40,7 +40,6 @@ export const alwaysActiveProbe: RefCountProbe = {
   kind: 'always-active',
   observe: (_node, hooks) => {
     hooks.onWatched();
-    // eslint-disable-next-line @typescript-eslint/no-empty-function
     return () => {};
   },
 };
@@ -106,8 +105,8 @@ export function defaultRefCountProbe(): RefCountProbe {
   }
   console.warn(
     `[toSignalRefCounted] Angular ${VERSION.full} signal internals don't match ` +
-      `the expected shape; falling back to eager subscription with no ref-counted ` +
-      `teardown. Pass an explicit \`probe\` to override.`,
+      'the expected shape; falling back to eager subscription with no ref-counted ' +
+      'teardown. Pass an explicit `probe` to override.',
   );
   return alwaysActiveProbe;
 }
